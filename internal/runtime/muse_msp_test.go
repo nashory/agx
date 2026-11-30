@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -98,23 +99,71 @@ func TestEnsureMuseSessionRetriesWithoutStaleCursor(t *testing.T) {
 	}
 }
 
+func TestEnsureMuseSessionReattachesWhenCursorlessResumeIsRejected(t *testing.T) {
+	store, err := db.OpenMemory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	project, err := store.EnsureProject(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := store.CreateTask(project.ID, "muse host cursor", nil, "muse", db.StatusWaiting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, staleCursor, streamKind := "session-2", "other-host-cursor", museStreamKind
+	if err := store.UpdateTaskAgentStream(task.ID, &sessionID, &staleCursor, &streamKind); err != nil {
+		t.Fatal(err)
+	}
+	task, _ = store.GetTask(task.ID)
+	staleErr := &museapp.CallError{Code: -32011, Message: "this cursor is not valid on this host"}
+	freshCursor := "page-head"
+	fake := newFakeMuseRuntime()
+	fake.resumeErrs = []error{staleErr, staleErr}
+	fake.viewSubscribeResult = museapp.ViewSubscribeResponse{ViewCursor: freshCursor}
+	service := NewService("test")
+	service.store = store
+
+	got, err := service.agents.ensureMuseSession(context.Background(), fake, task, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != sessionID || !reflect.DeepEqual(fake.resumeCursors, []string{staleCursor, ""}) {
+		t.Fatalf("resume result=%q cursors=%v", got, fake.resumeCursors)
+	}
+	if !reflect.DeepEqual(fake.pageCursors, []string{""}) || !reflect.DeepEqual(fake.subscribeAfter, []string{""}) {
+		t.Fatalf("page cursors=%v subscribe after=%v", fake.pageCursors, fake.subscribeAfter)
+	}
+	updated, _ := store.GetTask(task.ID)
+	if updated.AgentEventCursor == nil || *updated.AgentEventCursor != freshCursor {
+		t.Fatalf("persisted cursor = %v, want %q", updated.AgentEventCursor, freshCursor)
+	}
+}
+
 type fakeMuseRuntime struct {
-	events          chan museapp.Notification
-	sessionID       string
-	workspace       string
-	startedText     string
-	startIfBusy     string
-	turnWorkspace   string
-	steeredText     string
-	interruptedTurn string
-	interrupted     chan string
-	approvalChoice  string
-	questionLabel   string
-	questionAnswers []museapp.UserInputAnswer
-	turnStartErr    error
-	resumeErr       error
-	resumeResult    museapp.SessionResponse
-	resumeCursors   []string
+	events              chan museapp.Notification
+	sessionID           string
+	workspace           string
+	startedText         string
+	startIfBusy         string
+	turnWorkspace       string
+	steeredText         string
+	interruptedTurn     string
+	interrupted         chan string
+	approvalChoice      string
+	questionLabel       string
+	questionAnswers     []museapp.UserInputAnswer
+	turnStartErr        error
+	resumeErr           error
+	resumeErrs          []error
+	resumeResult        museapp.SessionResponse
+	resumeCursors       []string
+	viewPageResult      museapp.ViewPageResponse
+	viewSubscribeResult museapp.ViewSubscribeResponse
+	pageCursors         []string
+	subscribeAfter      []string
 }
 
 func newFakeMuseRuntime() *fakeMuseRuntime {
@@ -130,6 +179,11 @@ func (f *fakeMuseRuntime) SessionStart(_ context.Context, sessionID, workspace s
 }
 func (f *fakeMuseRuntime) SessionResume(_ context.Context, _ string, cursor string) (museapp.SessionResponse, error) {
 	f.resumeCursors = append(f.resumeCursors, cursor)
+	if len(f.resumeErrs) != 0 {
+		err := f.resumeErrs[0]
+		f.resumeErrs = f.resumeErrs[1:]
+		return museapp.SessionResponse{}, err
+	}
 	if f.resumeErr != nil {
 		err := f.resumeErr
 		f.resumeErr = nil
@@ -140,11 +194,15 @@ func (f *fakeMuseRuntime) SessionResume(_ context.Context, _ string, cursor stri
 	}
 	return museapp.SessionResponse{}, &museapp.CallError{Code: -32020, Message: "session not found"}
 }
-func (f *fakeMuseRuntime) ViewPage(context.Context, string, string, int) (museapp.ViewPageResponse, error) {
-	return museapp.ViewPageResponse{}, nil
+func (f *fakeMuseRuntime) ViewPage(_ context.Context, _ string, cursor string, _ int) (museapp.ViewPageResponse, error) {
+	f.pageCursors = append(f.pageCursors, cursor)
+	return f.viewPageResult, nil
 }
-func (f *fakeMuseRuntime) ViewSubscribe(context.Context, string, string) error { return nil }
-func (f *fakeMuseRuntime) ViewUnsubscribe(context.Context, string) error       { return nil }
+func (f *fakeMuseRuntime) ViewSubscribe(_ context.Context, _ string, after string) (museapp.ViewSubscribeResponse, error) {
+	f.subscribeAfter = append(f.subscribeAfter, after)
+	return f.viewSubscribeResult, nil
+}
+func (f *fakeMuseRuntime) ViewUnsubscribe(context.Context, string) error { return nil }
 func (f *fakeMuseRuntime) TurnStart(_ context.Context, _ string, text, ifBusy, workspace string) (museapp.TurnResponse, error) {
 	f.startedText = text
 	f.startIfBusy = ifBusy

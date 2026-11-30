@@ -65,7 +65,7 @@ func TestMuseServeEchoIntegration(t *testing.T) {
 					if err := client.ViewUnsubscribe(ctx, sessionID); err != nil {
 						t.Fatalf("unsubscribe session view: %v", err)
 					}
-					if err := client.ViewSubscribe(ctx, sessionID, started.ViewCursor); err != nil {
+					if _, err := client.ViewSubscribe(ctx, sessionID, started.ViewCursor); err != nil {
 						if !IsMethodNotFound(err) {
 							t.Fatalf("resubscribe session view: %v", err)
 						}

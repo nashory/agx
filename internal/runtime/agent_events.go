@@ -42,7 +42,7 @@ type museRuntime interface {
 	SessionStart(context.Context, string, string, bool) (museapp.SessionResponse, error)
 	SessionResume(context.Context, string, string) (museapp.SessionResponse, error)
 	ViewPage(context.Context, string, string, int) (museapp.ViewPageResponse, error)
-	ViewSubscribe(context.Context, string, string) error
+	ViewSubscribe(context.Context, string, string) (museapp.ViewSubscribeResponse, error)
 	ViewUnsubscribe(context.Context, string) error
 	TurnStart(context.Context, string, string, string, string) (museapp.TurnResponse, error)
 	TurnSteer(context.Context, string, string, string) (museapp.TurnResponse, error)

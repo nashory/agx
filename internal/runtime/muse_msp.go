@@ -103,6 +103,29 @@ func (s *agentEventService) ensureMuseSession(ctx context.Context, client museRu
 					"status", "resumed_without_cursor",
 				)
 			}
+			if err != nil && museapp.IsCursorInvalid(err) {
+				// Some Muse hosts keep rejecting session/resume after moving a
+				// loaded session between hosts. MSP explicitly permits a forward
+				// page without a cursor followed by a live subscription here.
+				_, pageErr := client.ViewPage(ctx, threadID, "", 1)
+				var subscribed museapp.ViewSubscribeResponse
+				if pageErr == nil {
+					subscribed, pageErr = client.ViewSubscribe(ctx, threadID, "")
+				}
+				if pageErr == nil {
+					err = nil
+					if nextCursor := strings.TrimSpace(subscribed.ViewCursor); nextCursor != "" {
+						persistedCursor = &nextCursor
+					}
+					logRuntimeOperation("muse_msp_recovery",
+						"task", shortDiagnosticID(task.ID),
+						"reason", "stale_cursor",
+						"status", "reattached_by_page",
+					)
+				} else {
+					err = pageErr
+				}
+			}
 		}
 		if err == nil {
 			s.mu.Lock()
@@ -474,7 +497,7 @@ func (s *agentEventService) recoverMuseGapRange(client museRuntime, taskID, sess
 			if museapp.IsMethodNotFound(err) {
 				unsubscribeErr := client.ViewUnsubscribe(ctx, sessionID)
 				if unsubscribeErr == nil {
-					unsubscribeErr = client.ViewSubscribe(ctx, sessionID, after)
+					_, unsubscribeErr = client.ViewSubscribe(ctx, sessionID, after)
 				}
 				if unsubscribeErr == nil {
 					logRuntimeOperation("muse_msp_gap", "status", "recovered_by_subscribe", "task", taskID)

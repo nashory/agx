@@ -71,6 +71,10 @@ type ViewPageResponse struct {
 	NextCursor *string        `json:"nextCursor"`
 }
 
+type ViewSubscribeResponse struct {
+	ViewCursor string `json:"viewCursor"`
+}
+
 func NewCommandID() string {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -121,14 +125,23 @@ func (c *Client) SessionResume(ctx context.Context, sessionID, cursor string) (S
 }
 
 func (c *Client) ViewPage(ctx context.Context, sessionID, cursor string, limit int) (ViewPageResponse, error) {
-	params := map[string]any{"sessionId": sessionID, "cursor": cursor, "direction": "forward", "limit": limit}
+	params := map[string]any{"sessionId": sessionID, "direction": "forward", "limit": limit}
+	if strings.TrimSpace(cursor) != "" {
+		params["cursor"] = cursor
+	}
 	var out ViewPageResponse
 	err := c.Call(ctx, "view/page", params, &out)
 	return out, err
 }
 
-func (c *Client) ViewSubscribe(ctx context.Context, sessionID, after string) error {
-	return c.Call(ctx, "view/subscribe", map[string]any{"sessionId": sessionID, "after": after}, nil)
+func (c *Client) ViewSubscribe(ctx context.Context, sessionID, after string) (ViewSubscribeResponse, error) {
+	params := map[string]any{"sessionId": sessionID}
+	if strings.TrimSpace(after) != "" {
+		params["after"] = after
+	}
+	var out ViewSubscribeResponse
+	err := c.Call(ctx, "view/subscribe", params, &out)
+	return out, err
 }
 
 func (c *Client) ViewUnsubscribe(ctx context.Context, sessionID string) error {

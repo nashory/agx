@@ -74,6 +74,38 @@ func TestClientCallAndNotification(t *testing.T) {
 	}
 }
 
+func TestCursorlessViewCallsOmitCursorFields(t *testing.T) {
+	reader, serverWriter := io.Pipe()
+	serverReader, writer := io.Pipe()
+	client := NewClient(reader, writer, nil)
+	defer client.Close()
+	requests := make(chan map[string]any, 2)
+	go func() {
+		defer serverWriter.Close()
+		scanner := bufio.NewScanner(serverReader)
+		for scanner.Scan() {
+			var request map[string]any
+			_ = json.Unmarshal(scanner.Bytes(), &request)
+			requests <- request
+			_, _ = serverWriter.Write([]byte(`{"jsonrpc":"2.0","id":` + jsonNumber(request["id"]) + `,"result":{}}` + "\n"))
+		}
+	}()
+
+	if _, err := client.ViewPage(context.Background(), "session-1", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ViewSubscribe(context.Background(), "session-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	page, subscribe := <-requests, <-requests
+	if params := page["params"].(map[string]any); params["cursor"] != nil {
+		t.Fatalf("view/page params = %#v, cursor must be omitted", params)
+	}
+	if params := subscribe["params"].(map[string]any); params["after"] != nil {
+		t.Fatalf("view/subscribe params = %#v, after must be omitted", params)
+	}
+}
+
 func TestClientRespondsToServerRequest(t *testing.T) {
 	input := bytes.NewBufferString(`{"jsonrpc":"2.0","id":"request-1","method":"approval/request","params":{}}` + "\n")
 	var output bytes.Buffer
