@@ -189,7 +189,7 @@ func TestAppServerArgsDisableSandboxPerOS(t *testing.T) {
 	}
 }
 
-func TestThreadStartSendsDangerFullAccessSandboxPolicy(t *testing.T) {
+func TestThreadStartSendsDangerFullAccessSandbox(t *testing.T) {
 	server, clientConn := net.Pipe()
 	defer server.Close()
 	defer clientConn.Close()
@@ -205,7 +205,7 @@ func TestThreadStartSendsDangerFullAccessSandboxPolicy(t *testing.T) {
 		if request["method"] != MethodThreadStart {
 			t.Errorf("method = %v, want %s", request["method"], MethodThreadStart)
 		}
-		assertDangerFullAccessPolicy(t, request)
+		assertThreadDangerFullAccess(t, request)
 		_, err := server.Write([]byte(`{"id":1,"result":{"thread":{"id":"thread-1","cwd":"/repo"}}}` + "\n"))
 		done <- err
 	}()
@@ -218,7 +218,7 @@ func TestThreadStartSendsDangerFullAccessSandboxPolicy(t *testing.T) {
 	}
 }
 
-func TestThreadStartRetriesWithoutOverrideWhenManagedConfigRejects(t *testing.T) {
+func TestThreadStartFailsWhenPermissionOverrideIsRejected(t *testing.T) {
 	server, clientConn := net.Pipe()
 	defer server.Close()
 	defer clientConn.Close()
@@ -226,35 +226,18 @@ func TestThreadStartRetriesWithoutOverrideWhenManagedConfigRejects(t *testing.T)
 
 	done := make(chan error, 1)
 	go func() {
-		dec := json.NewDecoder(server)
-		var first map[string]any
-		if err := dec.Decode(&first); err != nil {
+		var request map[string]any
+		if err := json.NewDecoder(server).Decode(&request); err != nil {
 			done <- err
 			return
 		}
-		assertDangerFullAccessPolicy(t, first) // first attempt still carries the override
-		if _, err := server.Write([]byte(`{"id":1,"error":{"code":-32600,"message":"invalid thread settings override: invalid value for approval_policy: Never is not in the allowed set [UnlessTrusted]"}}` + "\n")); err != nil {
-			done <- err
-			return
-		}
-		var second map[string]any
-		if err := dec.Decode(&second); err != nil {
-			done <- err
-			return
-		}
-		params, _ := second["params"].(map[string]any)
-		if _, ok := params["approvalPolicy"]; ok {
-			t.Errorf("retry still sent approvalPolicy: %#v", params)
-		}
-		if _, ok := params["sandboxPolicy"]; ok {
-			t.Errorf("retry still sent sandboxPolicy: %#v", params)
-		}
-		_, err := server.Write([]byte(`{"id":2,"result":{"thread":{"id":"thread-1","cwd":"/repo"}}}` + "\n"))
+		assertThreadDangerFullAccess(t, request)
+		_, err := server.Write([]byte(`{"id":1,"error":{"code":-32600,"message":"invalid thread settings override: approval policy is managed"}}` + "\n"))
 		done <- err
 	}()
 
-	if _, err := client.ThreadStart(context.Background(), "/repo", true); err != nil {
-		t.Fatalf("ThreadStart() error = %v, want success after managed-config retry", err)
+	if _, err := client.ThreadStart(context.Background(), "/repo", true); err == nil || !strings.Contains(err.Error(), "approval policy is managed") {
+		t.Fatalf("ThreadStart() error = %v, want explicit permission override failure", err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
@@ -493,6 +476,23 @@ func assertDangerFullAccessPolicy(t *testing.T, request map[string]any) {
 	}
 	if sandbox["type"] != "dangerFullAccess" {
 		t.Fatalf("sandboxPolicy.type = %v, want dangerFullAccess", sandbox["type"])
+	}
+}
+
+func assertThreadDangerFullAccess(t *testing.T, request map[string]any) {
+	t.Helper()
+	params, ok := request["params"].(map[string]any)
+	if !ok {
+		t.Fatalf("params = %#v, want object", request["params"])
+	}
+	if params["approvalPolicy"] != "never" {
+		t.Fatalf("approvalPolicy = %v, want never", params["approvalPolicy"])
+	}
+	if params["sandbox"] != "danger-full-access" {
+		t.Fatalf("sandbox = %#v, want danger-full-access", params["sandbox"])
+	}
+	if _, exists := params["sandboxPolicy"]; exists {
+		t.Fatalf("thread/start must not send turn-only sandboxPolicy: %#v", params)
 	}
 }
 
