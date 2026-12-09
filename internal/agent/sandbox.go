@@ -24,3 +24,15 @@ func SandboxDisableArgs() []string {
 		return nil
 	}
 }
+
+// ClaudeInternetArgs enables Claude's launcher-managed internet access in
+// all-mighty mode. Claude requires this separately from disabling its OS
+// sandbox. The launcher currently exposes the option on macOS and Linux.
+func ClaudeInternetArgs() []string {
+	switch runtime.GOOS {
+	case "darwin", "linux":
+		return []string{"--dangerously-enable-internet-mode"}
+	default:
+		return nil
+	}
+}

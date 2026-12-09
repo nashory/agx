@@ -28,6 +28,7 @@ type Bot struct {
 type progressMessageSession interface {
 	ChannelMessageSend(channelID, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
 	ChannelMessageEdit(channelID, messageID, content string, options ...discordgo.RequestOption) (*discordgo.Message, error)
+	ChannelMessageDelete(channelID, messageID string, options ...discordgo.RequestOption) error
 }
 
 const discordDeleteConcurrency = 3
@@ -43,6 +44,7 @@ type processingIndicator struct {
 	lastEdit       time.Time
 	pendingContent string
 	pendingTimer   *time.Timer
+	animationDone  <-chan struct{}
 }
 
 func NewBot(token string) (*Bot, error) {
@@ -622,13 +624,20 @@ func (b *Bot) UpdateProgressMessage(ctx context.Context, channelID, content stri
 	content = strings.TrimSpace(content)
 	b.progressMu.Lock()
 	indicator := b.progress[channelID]
+	var animationDone <-chan struct{}
 	if indicator != nil && indicator.animated {
 		indicator.cancel()
 		indicator.cancel = func() {}
 		indicator.animated = false
 		indicator.lastEdit = time.Time{}
+		animationDone = indicator.animationDone
+		indicator.animationDone = nil
 		b.progress[channelID] = indicator
 	}
+	b.progressMu.Unlock()
+	waitForIndicatorAnimation(animationDone)
+	b.progressMu.Lock()
+	indicator = b.progress[channelID]
 	if indicator != nil {
 		messageID := indicator.messageID
 		if indicator.lastContent == content || indicator.pendingContent == content {
@@ -732,6 +741,9 @@ func (b *Bot) progressMessageSession() progressMessageSession {
 	if b.progressSession != nil {
 		return b.progressSession
 	}
+	if b.session == nil {
+		return nil
+	}
 	return b.session
 }
 
@@ -804,22 +816,25 @@ func (b *Bot) ClearProgressMessage(ctx context.Context, channelID string) error 
 }
 
 func (b *Bot) startProcessingIndicator(ctx context.Context, channelID string) {
-	if b == nil || b.session == nil || strings.TrimSpace(channelID) == "" {
+	session := b.progressMessageSession()
+	if b == nil || session == nil || strings.TrimSpace(channelID) == "" {
 		return
 	}
 	b.stopProcessingIndicator(ctx, channelID)
-	message, err := b.session.ChannelMessageSend(channelID, "⏳ Thinking...")
+	message, err := session.ChannelMessageSend(channelID, "⏳ Thinking...")
 	if err != nil {
 		return
 	}
 	indicatorCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	done := make(chan struct{})
 	b.progressMu.Lock()
-	b.progress[channelID] = &processingIndicator{messageID: message.ID, cancel: cancel, animated: true, lastContent: "⏳ Thinking...", lastEdit: time.Now()}
+	b.progress[channelID] = &processingIndicator{messageID: message.ID, cancel: cancel, animated: true, lastContent: "⏳ Thinking...", lastEdit: time.Now(), animationDone: done}
 	b.progressMu.Unlock()
-	go b.animateProcessingIndicator(indicatorCtx, channelID, message.ID)
+	go b.animateProcessingIndicator(indicatorCtx, session, channelID, message.ID, done)
 }
 
-func (b *Bot) animateProcessingIndicator(ctx context.Context, channelID, messageID string) {
+func (b *Bot) animateProcessingIndicator(ctx context.Context, session progressMessageSession, channelID, messageID string, done chan<- struct{}) {
+	defer close(done)
 	frames := []string{"⏳ Thinking...", "⌛ Thinking...", "🔄 Thinking...", "💭 Thinking..."}
 	ticker := time.NewTicker(progressEditMinInterval)
 	defer ticker.Stop()
@@ -830,13 +845,14 @@ func (b *Bot) animateProcessingIndicator(ctx context.Context, channelID, message
 			return
 		case <-ticker.C:
 			index = (index + 1) % len(frames)
-			_, _ = b.session.ChannelMessageEdit(channelID, messageID, frames[index])
+			_, _ = session.ChannelMessageEdit(channelID, messageID, frames[index], discordgo.WithContext(ctx))
 		}
 	}
 }
 
 func (b *Bot) stopProcessingIndicator(ctx context.Context, channelID string) {
-	if b == nil || b.session == nil || strings.TrimSpace(channelID) == "" {
+	session := b.progressMessageSession()
+	if b == nil || session == nil || strings.TrimSpace(channelID) == "" {
 		return
 	}
 	b.progressMu.Lock()
@@ -849,12 +865,40 @@ func (b *Bot) stopProcessingIndicator(ctx context.Context, channelID string) {
 	if indicator.cancel != nil {
 		indicator.cancel()
 	}
+	waitForIndicatorAnimation(indicator.animationDone)
 	if indicator.pendingTimer != nil {
 		indicator.pendingTimer.Stop()
 	}
-	if err := b.session.ChannelMessageDelete(channelID, indicator.messageID); err != nil {
-		_, _ = b.session.ChannelMessageEdit(channelID, indicator.messageID, "✅ Output received.")
+	if err := deleteProgressMessage(ctx, session, channelID, indicator.messageID); err != nil {
+		_, _ = session.ChannelMessageEdit(channelID, indicator.messageID, "✅ Output received.")
 	}
+}
+
+func waitForIndicatorAnimation(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	<-done
+}
+
+func deleteProgressMessage(ctx context.Context, session progressMessageSession, channelID, messageID string) error {
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		err = session.ChannelMessageDelete(channelID, messageID, discordgo.WithContext(ctx))
+		if err == nil || isUnknownDiscordMessage(err) {
+			return nil
+		}
+		if attempt == 0 {
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	return err
 }
 
 func (b *Bot) clearProcessingIndicators() {

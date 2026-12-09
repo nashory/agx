@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nashory/agx/internal/agent"
 	"github.com/nashory/agx/internal/agentstream"
 	"github.com/nashory/agx/internal/codexapp"
 	"github.com/nashory/agx/internal/db"
@@ -695,6 +696,11 @@ func TestClaudeStreamArgsCreatesSessionBeforeCursor(t *testing.T) {
 	}
 	if !strings.Contains(args, "--permission-mode bypassPermissions") || !strings.Contains(args, "--dangerously-skip-permissions") {
 		t.Fatalf("args = %q, want all-mighty flags", args)
+	}
+	for _, flag := range agent.ClaudeInternetArgs() {
+		if !strings.Contains(args, flag) {
+			t.Fatalf("args = %q, want Claude internet flag %q", args, flag)
+		}
 	}
 	if !strings.Contains(args, "--disallowedTools AskUserQuestion") {
 		t.Fatalf("args = %q, want headless question tool disabled", args)

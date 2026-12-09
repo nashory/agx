@@ -870,6 +870,7 @@ func claudeStreamArgs(task db.Task) []string {
 	if task.AllMighty {
 		args = append(args, "--permission-mode", "bypassPermissions")
 		args = append(args, agent.SandboxDisableArgs()...)
+		args = append(args, agent.ClaudeInternetArgs()...)
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	return args

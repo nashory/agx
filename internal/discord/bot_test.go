@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,11 +15,25 @@ import (
 )
 
 type recordingProgressSession struct {
-	mu         sync.Mutex
-	nextID     int
-	sends      []string
-	edits      []string
-	editErrors []error
+	mu           sync.Mutex
+	nextID       int
+	sends        []string
+	edits        []string
+	editErrors   []error
+	deletes      []string
+	deleteErrors []error
+}
+
+func (s *recordingProgressSession) ChannelMessageDelete(_, messageID string, _ ...discordgo.RequestOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deletes = append(s.deletes, messageID)
+	if len(s.deleteErrors) > 0 {
+		err := s.deleteErrors[0]
+		s.deleteErrors = s.deleteErrors[1:]
+		return err
+	}
+	return nil
 }
 
 func (s *recordingProgressSession) ChannelMessageSend(_ string, content string, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
@@ -157,6 +172,52 @@ func TestProgressMessageDoesNotDuplicateOnTransientEditFailure(t *testing.T) {
 	defer session.mu.Unlock()
 	if len(session.sends) != 1 {
 		t.Fatalf("sends = %#v, transient edit failure must not create a duplicate message", session.sends)
+	}
+}
+
+func TestStopProcessingIndicatorRetriesTransientDelete(t *testing.T) {
+	session := &recordingProgressSession{deleteErrors: []error{errors.New("temporary network error"), nil}}
+	done := make(chan struct{})
+	close(done)
+	bot := &Bot{
+		progressSession: session,
+		progress: map[string]*processingIndicator{
+			"channel-1": {messageID: "message-1", cancel: func() {}, animated: true, animationDone: done},
+		},
+	}
+
+	bot.stopProcessingIndicator(context.Background(), "channel-1")
+
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if len(session.deletes) != 2 {
+		t.Fatalf("deletes = %#v, want transient deletion retried", session.deletes)
+	}
+	if len(session.edits) != 0 {
+		t.Fatalf("edits = %#v, successful retry must not leave a fallback message", session.edits)
+	}
+}
+
+func TestStopProcessingIndicatorFallsBackAfterDeleteFailure(t *testing.T) {
+	session := &recordingProgressSession{deleteErrors: []error{errors.New("failed once"), errors.New("failed twice")}}
+	done := make(chan struct{})
+	close(done)
+	bot := &Bot{
+		progressSession: session,
+		progress: map[string]*processingIndicator{
+			"channel-1": {messageID: "message-1", cancel: func() {}, animated: true, animationDone: done},
+		},
+	}
+
+	bot.stopProcessingIndicator(context.Background(), "channel-1")
+
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if len(session.deletes) != 2 {
+		t.Fatalf("deletes = %#v, want two attempts", session.deletes)
+	}
+	if got, want := session.edits, []string{"✅ Output received."}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("edits = %#v, want %#v", got, want)
 	}
 }
 

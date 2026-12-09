@@ -16,6 +16,7 @@ func TestBuildRunCommand(t *testing.T) {
 	codexWant := append([]string{"codex"}, SandboxDisableArgs()...)
 	codexWant = append(codexWant, "--dangerously-bypass-approvals-and-sandbox", "quote ' and $HOME")
 	claudeWant := append([]string{"missing-claude-for-test"}, SandboxDisableArgs()...)
+	claudeWant = append(claudeWant, ClaudeInternetArgs()...)
 	claudeWant = append(claudeWant, "--dangerously-skip-permissions", "implement auth")
 	museWant := append([]string{"muse"}, museAllMightyArgs()...)
 
@@ -97,11 +98,13 @@ func TestBuildRunCommandUsesWrappedClaudeAllMightyFlags(t *testing.T) {
 		t.Fatal("ShouldInjectInitialPrompt() = false, want true for wrapped Claude")
 	}
 	runWant := append([]string{path}, SandboxDisableArgs()...)
+	runWant = append(runWant, ClaudeInternetArgs()...)
 	runWant = append(runWant, "--dangerously-skip-permissions")
 	if got := ag.BuildRunCommand("implement auth"); !reflect.DeepEqual(got, runWant) {
 		t.Fatalf("BuildRunCommand() = %#v, want %#v", got, runWant)
 	}
 	resumeWant := append([]string{path}, SandboxDisableArgs()...)
+	resumeWant = append(resumeWant, ClaudeInternetArgs()...)
 	resumeWant = append(resumeWant, "--dangerously-skip-permissions", "--continue")
 	if got := ag.BuildResumeCommand(); !reflect.DeepEqual(got, resumeWant) {
 		t.Fatalf("BuildResumeCommand() = %#v, want %#v", got, resumeWant)

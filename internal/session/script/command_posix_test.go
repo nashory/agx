@@ -47,10 +47,7 @@ func TestBuildTmuxCommandWritesPrivateSelfDeletingScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := string(data)
-	claudeCommand := "'missing-claude-for-test' '--dangerously-skip-permissions' 'quote '\"'\"' and $HOME'"
-	if flag := posixSandboxDisableFlag(); flag != "" {
-		claudeCommand = "'missing-claude-for-test' '" + flag + "' '--dangerously-skip-permissions' 'quote '\"'\"' and $HOME'"
-	}
+	claudeCommand := ShellJoin((agent.Agent{Name: "claude", Command: "missing-claude-for-test"}).BuildRunCommand("quote ' and $HOME"))
 	for _, want := range []string{
 		"rm -f \"$0\"",
 		"record_exit()",
@@ -90,10 +87,7 @@ func TestBuildTmuxCommandOmitsPromptForWrappedClaude(t *testing.T) {
 			t.Fatalf("wrapped Claude command should not record wrapper exit status %q:\n%s", unexpected, content)
 		}
 	}
-	wrappedCommand := "script -q /dev/null '" + path + "' '--dangerously-skip-permissions'"
-	if flag := posixSandboxDisableFlag(); flag != "" {
-		wrappedCommand = "script -q /dev/null '" + path + "' '" + flag + "' '--dangerously-skip-permissions'"
-	}
+	wrappedCommand := "script -q /dev/null " + ShellJoin((agent.Agent{Name: "claude", Command: path}).BuildRunCommand("implement auth"))
 	if !strings.Contains(content, wrappedCommand) {
 		t.Fatalf("script missing wrapped Claude command:\n%s", content)
 	}
