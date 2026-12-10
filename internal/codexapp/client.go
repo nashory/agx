@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -23,7 +24,8 @@ const StreamKind = "codex-app-server"
 
 // Options configures how the Codex app-server subprocess is launched.
 type Options struct {
-	Command string
+	Command      string
+	WritableDirs []string
 }
 
 // Client is a JSON-RPC client for `codex app-server --listen stdio://`.
@@ -112,7 +114,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	if command == "" {
 		command = "codex"
 	}
-	cmd := exec.Command(command, appServerArgs()...)
+	cmd := exec.Command(command, appServerArgs(existingWritableDirs(opts.WritableDirs))...)
 	processtree.Prepare(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -190,8 +192,8 @@ func (c *Client) RecentStderr() string {
 	return strings.Join(c.stderrBuf, "\n")
 }
 
-func appServerArgs() []string {
-	args := make([]string, 0, 4)
+func appServerArgs(writableDirs []string) []string {
+	args := make([]string, 0, 4+len(writableDirs)*2)
 	// Disable the Meta launcher's OS sandbox. Without this the sandboxed
 	// app-server subprocess is silently killed shortly after startup on Windows
 	// (and macOS), so codex dies mid-turn with a "pipe closed" write error. The
@@ -204,7 +206,31 @@ func appServerArgs() []string {
 	case "linux":
 		args = append(args, "--dangerously-disable-linux-sandbox")
 	}
+	seen := make(map[string]struct{}, len(writableDirs))
+	for _, dir := range writableDirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if _, ok := seen[dir]; ok {
+			continue
+		}
+		seen[dir] = struct{}{}
+		args = append(args, "--meta-add-writable-dir", dir)
+	}
 	return append(args, "app-server", "--listen", "stdio://")
+}
+
+func existingWritableDirs(dirs []string) []string {
+	existing := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		dir = strings.TrimSpace(dir)
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			existing = append(existing, dir)
+		}
+	}
+	return existing
 }
 
 // NewClient creates a client over an existing reader/writer pair. It is used by

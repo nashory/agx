@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -172,7 +175,7 @@ func TestClientDoesNotBlockResponsesWhenNotificationBufferIsFull(t *testing.T) {
 }
 
 func TestAppServerArgsDisableSandboxPerOS(t *testing.T) {
-	args := appServerArgs()
+	args := appServerArgs([]string{"/repo/one", "", "/repo/two", "/repo/one"})
 	sandboxFlag := map[string]string{
 		"darwin":  "--dangerously-disable-osx-sandbox",
 		"windows": "--dangerously-disable-win-sandbox",
@@ -183,9 +186,26 @@ func TestAppServerArgsDisableSandboxPerOS(t *testing.T) {
 	if sandboxFlag != "" {
 		want = append(want, sandboxFlag)
 	}
-	want = append(want, "app-server", "--listen", "stdio://")
+	want = append(want,
+		"--meta-add-writable-dir", "/repo/one",
+		"--meta-add-writable-dir", "/repo/two",
+		"app-server", "--listen", "stdio://",
+	)
 	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("appServerArgs() = %#v, want %#v", args, want)
+	}
+}
+
+func TestExistingWritableDirsSkipsMissingAndNonDirectoryPaths(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{dir, dir}
+	got := existingWritableDirs([]string{"", filepath.Join(dir, "missing"), file, dir, dir})
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("existingWritableDirs() = %#v, want %#v", got, want)
 	}
 }
 

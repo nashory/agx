@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/nashory/agx/internal/agentstream"
 	"github.com/nashory/agx/internal/claudestream"
 	"github.com/nashory/agx/internal/codexapp"
+	"github.com/nashory/agx/internal/config"
 	"github.com/nashory/agx/internal/db"
 	agxdiscord "github.com/nashory/agx/internal/discord"
 	"github.com/nashory/agx/internal/museapp"
@@ -206,7 +208,16 @@ func newAgentEventService(runtime *Service) *agentEventService {
 		museStarts:        map[bool]*museStartAttempt{},
 	}
 	service.startCodex = func(ctx context.Context) (codexRuntime, error) {
-		client, err := codexapp.Start(service.ctx, codexapp.Options{})
+		projects, err := service.runtime.store.ListProjects()
+		if err != nil {
+			return nil, fmt.Errorf("list Codex writable projects: %w", err)
+		}
+		writableDirs := make([]string, 0, len(projects)+1)
+		for _, project := range projects {
+			writableDirs = append(writableDirs, project.Path)
+		}
+		writableDirs = append(writableDirs, filepath.Join(config.ConfigDir(), "worktrees"))
+		client, err := codexapp.Start(service.ctx, codexapp.Options{WritableDirs: writableDirs})
 		if err != nil {
 			return nil, err
 		}
