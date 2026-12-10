@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -14,13 +16,27 @@ import (
 )
 
 func TestServeArgsDisableBothSandboxLayers(t *testing.T) {
-	got := serveArgs(Options{Provider: "echo", DisableSandbox: true, TrustWorkspace: true, Ephemeral: true})
-	want := []string{"serve", "--provider", "echo", "--no-session-log", "--disable-sandbox", "--trust-workspace"}
+	got := serveArgs(Options{Provider: "echo", DisableSandbox: true, EnableInternet: true, TrustWorkspace: true, Ephemeral: true, WritableDirs: []string{"/repo", "/repo"}})
+	want := []string{"--meta-add-writable-dir", "/repo", "serve", "--provider", "echo", "--no-session-log", "--disable-sandbox", "--trust-workspace"}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		want = append([]string{"--dangerously-enable-internet-mode"}, want...)
+	}
 	if runtime.GOOS == "darwin" {
 		want = append([]string{"--dangerously-disable-osx-sandbox"}, want...)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("serveArgs() = %#v, want %#v", got, want)
+	}
+}
+
+func TestExistingWritableDirsSkipsMissingAndFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := existingWritableDirs([]string{"", filepath.Join(dir, "missing"), file, dir}), []string{dir}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("existingWritableDirs() = %#v, want %#v", got, want)
 	}
 }
 

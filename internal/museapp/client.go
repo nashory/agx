@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -22,8 +23,10 @@ type Options struct {
 	Command        string
 	Provider       string
 	DisableSandbox bool
+	EnableInternet bool
 	TrustWorkspace bool
 	Ephemeral      bool
+	WritableDirs   []string
 }
 
 type Notification struct {
@@ -92,6 +95,7 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 	if command == "" {
 		command = "muse"
 	}
+	opts.WritableDirs = existingWritableDirs(opts.WritableDirs)
 	args := serveArgs(opts)
 	cmd := exec.Command(command, args...)
 	processtree.Prepare(cmd)
@@ -120,12 +124,27 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 }
 
 func serveArgs(opts Options) []string {
-	args := make([]string, 0, 8)
+	args := make([]string, 0, 8+len(opts.WritableDirs)*2)
 	if opts.DisableSandbox && runtime.GOOS == "darwin" {
 		// Muse at Meta is wrapped by the Meta launcher, which applies its own
 		// macOS sandbox before Muse starts. --disable-sandbox only disables
 		// Muse's inner tool sandbox, so all-mighty sessions need both flags.
 		args = append(args, "--dangerously-disable-osx-sandbox")
+	}
+	if opts.EnableInternet && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
+		args = append(args, "--dangerously-enable-internet-mode")
+	}
+	seen := make(map[string]struct{}, len(opts.WritableDirs))
+	for _, dir := range opts.WritableDirs {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		if _, ok := seen[dir]; ok {
+			continue
+		}
+		seen[dir] = struct{}{}
+		args = append(args, "--meta-add-writable-dir", dir)
 	}
 	args = append(args, "serve")
 	if strings.TrimSpace(opts.Provider) != "" {
@@ -141,6 +160,18 @@ func serveArgs(opts Options) []string {
 		args = append(args, "--trust-workspace")
 	}
 	return args
+}
+
+func existingWritableDirs(dirs []string) []string {
+	existing := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		dir = strings.TrimSpace(dir)
+		info, err := os.Stat(dir)
+		if err == nil && info.IsDir() {
+			existing = append(existing, dir)
+		}
+	}
+	return existing
 }
 
 func NewClient(reader io.Reader, writer io.Writer, closer io.Closer) *Client {

@@ -204,7 +204,7 @@ func (a Agent) BuildPrintCommand(prompt string) []string {
 		return []string{a.Command, "-p", prompt}
 	case "muse":
 		args := []string{a.Command}
-		args = append(args, museLauncherSandboxDisableArgs()...)
+		args = append(args, museLauncherAllMightyArgs()...)
 		return append(args, "exec", "--yolo", prompt)
 	default:
 		args := []string{a.Command}
@@ -216,13 +216,17 @@ func (a Agent) BuildPrintCommand(prompt string) []string {
 }
 
 func museAllMightyArgs() []string {
-	args := museLauncherSandboxDisableArgs()
+	args := museLauncherAllMightyArgs()
 	return append(args, "--yolo")
 }
 
-func museLauncherSandboxDisableArgs() []string {
+func museLauncherAllMightyArgs() []string {
+	args := []string{}
 	if runtime.GOOS == "darwin" {
-		return []string{"--dangerously-disable-osx-sandbox"}
+		args = append(args, "--dangerously-disable-osx-sandbox")
 	}
-	return nil
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		args = append(args, "--dangerously-enable-internet-mode")
+	}
+	return args
 }

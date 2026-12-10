@@ -228,7 +228,21 @@ func newAgentEventService(runtime *Service) *agentEventService {
 		return client, nil
 	}
 	service.startMuse = func(ctx context.Context, allMighty bool) (museRuntime, error) {
-		client, err := museapp.Start(service.ctx, museapp.Options{DisableSandbox: allMighty, TrustWorkspace: allMighty})
+		projects, err := service.runtime.store.ListProjects()
+		if err != nil {
+			return nil, fmt.Errorf("list Muse writable projects: %w", err)
+		}
+		writableDirs := make([]string, 0, len(projects)+1)
+		for _, project := range projects {
+			writableDirs = append(writableDirs, project.Path)
+		}
+		writableDirs = append(writableDirs, filepath.Join(config.ConfigDir(), "worktrees"))
+		client, err := museapp.Start(service.ctx, museapp.Options{
+			DisableSandbox: allMighty,
+			EnableInternet: allMighty,
+			TrustWorkspace: allMighty,
+			WritableDirs:   writableDirs,
+		})
 		if err != nil {
 			return nil, err
 		}

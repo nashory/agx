@@ -116,10 +116,14 @@ func TestBuildTmuxCommandOmitsPromptForMuse(t *testing.T) {
 			t.Fatalf("Muse interactive command should not record launcher exit status %q:\n%s", unexpected, content)
 		}
 	}
-	museCommand := "script -q /dev/null 'muse' '--yolo'"
+	museCommand := "script -q /dev/null 'muse'"
 	if flag := posixMuseSandboxDisableFlag(); flag != "" {
-		museCommand = "script -q /dev/null 'muse' '" + flag + "' '--yolo'"
+		museCommand += " '" + flag + "'"
 	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		museCommand += " '--dangerously-enable-internet-mode'"
+	}
+	museCommand += " '--yolo'"
 	if !strings.Contains(content, museCommand) {
 		t.Fatalf("script missing Muse interactive command:\n%s", content)
 	}

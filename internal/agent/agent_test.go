@@ -148,7 +148,7 @@ func TestBuildResumeAndPrintCommandForMuse(t *testing.T) {
 	if got, want := ag.BuildResumeCommand(), resumeWant; !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuildResumeCommand() = %#v, want %#v", got, want)
 	}
-	printWant := append([]string{"muse"}, museLauncherSandboxDisableArgs()...)
+	printWant := append([]string{"muse"}, museLauncherAllMightyArgs()...)
 	printWant = append(printWant, "exec", "--yolo", "hello")
 	if got, want := ag.BuildPrintCommand("hello"), printWant; !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuildPrintCommand() = %#v, want %#v", got, want)
