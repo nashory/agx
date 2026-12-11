@@ -83,6 +83,7 @@ type agentEventService struct {
 	codex             codexRuntime
 	startCodex        func(context.Context) (codexRuntime, error)
 	museHosts         map[museHostKey]museRuntime
+	museHostUsed      map[museRuntime]time.Time
 	startMuse         func(context.Context, museHostKey) (museRuntime, error)
 	museStarts        map[museHostKey]*museStartAttempt
 	subscribers       map[string]map[*agentstream.EventQueue]struct{}
@@ -242,6 +243,7 @@ func newAgentEventService(runtime *Service) *agentEventService {
 		museGapQueue:      map[string][]museGapRange{},
 		museTaskHosts:     map[string]museRuntime{},
 		museHosts:         map[museHostKey]museRuntime{},
+		museHostUsed:      map[museRuntime]time.Time{},
 		museStarts:        map[museHostKey]*museStartAttempt{},
 	}
 	service.startCodex = func(ctx context.Context) (codexRuntime, error) {
@@ -287,6 +289,7 @@ func newAgentEventService(runtime *Service) *agentEventService {
 		}
 		return client, nil
 	}
+	go service.sweepIdleMuseHosts(museHostSweepInterval)
 	return service
 }
 
@@ -297,6 +300,7 @@ func (s *agentEventService) Close() error {
 	museHosts := s.museHosts
 	s.codex = nil
 	s.museHosts = map[museHostKey]museRuntime{}
+	s.museHostUsed = map[museRuntime]time.Time{}
 	for taskID, subscribers := range s.subscribers {
 		for subscriber := range subscribers {
 			subscriber.Close()

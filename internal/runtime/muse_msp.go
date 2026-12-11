@@ -19,10 +19,27 @@ func taskWithThread(task db.Task, threadID string) db.Task {
 	return task
 }
 
+// museHostIdleTTL bounds how long a Muse host may sit unused before AGX stops
+// it. Sandboxed tasks get one host per project, so without this every project
+// that ever ran a sandboxed Muse task would keep a process alive until the
+// runtime restarts. Stopping an idle host loses no context: sessions are
+// persisted and resumed by id on the next message.
+const museHostIdleTTL = 30 * time.Minute
+
+// museHostSweepInterval is how often idle Muse hosts are looked for when no
+// Muse traffic arrives to trigger a sweep from ensureMuse.
+const museHostSweepInterval = 5 * time.Minute
+
 func (s *agentEventService) ensureMuse(ctx context.Context, key museHostKey) (museRuntime, error) {
+	s.mu.Lock()
+	retired := s.retireIdleMuseHostsLocked(time.Now())
+	s.mu.Unlock()
+	closeRetiredMuseHosts(retired)
+
 	s.mu.Lock()
 	if current := s.museHosts[key]; current != nil {
 		client := current
+		s.museHostUsed[client] = time.Now()
 		s.mu.Unlock()
 		return client, nil
 	}
@@ -57,11 +74,73 @@ func (s *agentEventService) ensureMuse(ctx context.Context, key museHostKey) (mu
 		return existing, nil
 	}
 	s.museHosts[key] = client
+	s.museHostUsed[client] = time.Now()
 	attempt.client = client
 	close(attempt.done)
 	s.mu.Unlock()
 	go s.forwardMuseEvents(client)
 	return client, nil
+}
+
+// retireIdleMuseHostsLocked detaches every Muse host that has been unused for
+// museHostIdleTTL and has no work in flight, so the caller can close them
+// outside the lock. As with Codex, an idle host the caller is about to use is
+// replaced too, so a long-unused host is never handed out.
+func (s *agentEventService) retireIdleMuseHostsLocked(now time.Time) []museRuntime {
+	var retired []museRuntime
+	for key, host := range s.museHosts {
+		if now.Sub(s.museHostUsed[host]) < museHostIdleTTL || s.museHostBusyLocked(host) {
+			continue
+		}
+		delete(s.museHosts, key)
+		delete(s.museHostUsed, host)
+		for taskID, taskHost := range s.museTaskHosts {
+			if taskHost == host {
+				delete(s.museTaskHosts, taskID)
+			}
+		}
+		retired = append(retired, host)
+	}
+	return retired
+}
+
+// museHostBusyLocked reports whether any task on host still has a running or
+// queued turn, or an approval/question waiting for the user. Stopping the host
+// then would drop that work, so such a host is never retired as idle.
+func (s *agentEventService) museHostBusyLocked(host museRuntime) bool {
+	for taskID, taskHost := range s.museTaskHosts {
+		if taskHost != host {
+			continue
+		}
+		if s.activeTurns[taskID] != "" || s.museQueuedTurns[taskID] > 0 || len(s.musePrompts[taskID]) > 0 || s.museQueueTimers[taskID] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func closeRetiredMuseHosts(hosts []museRuntime) {
+	for _, host := range hosts {
+		_ = host.Close()
+		logRuntimeOperation("muse_msp_host", "status", "retired", "reason", "idle")
+	}
+}
+
+// sweepIdleMuseHosts periodically stops idle Muse hosts until the service closes.
+func (s *agentEventService) sweepIdleMuseHosts(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case now := <-ticker.C:
+			s.mu.Lock()
+			retired := s.retireIdleMuseHostsLocked(now)
+			s.mu.Unlock()
+			closeRetiredMuseHosts(retired)
+		}
+	}
 }
 
 func (s *agentEventService) ensureMuseSession(ctx context.Context, client museRuntime, task db.Task, project db.Project) (string, error) {
@@ -314,6 +393,9 @@ func (s *agentEventService) forwardMuseEvents(client museRuntime) {
 	for notification := range client.Events() {
 		sessionID := museapp.SessionID(notification)
 		s.mu.Lock()
+		if _, ok := s.museHostUsed[client]; ok {
+			s.museHostUsed[client] = time.Now()
+		}
 		taskID := s.threadToTask[sessionID]
 		s.mu.Unlock()
 		if taskID == "" {
@@ -616,6 +698,7 @@ func (s *agentEventService) forgetMuseRuntime(client museRuntime) {
 	}
 	if found {
 		delete(s.museHosts, hostKey)
+		delete(s.museHostUsed, client)
 		allMightyHost = hostKey.allMighty
 		for taskID, turnID := range s.activeTurns {
 			if s.museTaskHosts[taskID] == client {

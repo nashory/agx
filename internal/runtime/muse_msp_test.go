@@ -143,6 +143,7 @@ func TestEnsureMuseSessionReattachesWhenCursorlessResumeIsRejected(t *testing.T)
 }
 
 type fakeMuseRuntime struct {
+	closed              atomic.Bool
 	events              chan museapp.Notification
 	sessionID           string
 	workspace           string
@@ -352,7 +353,7 @@ func (f *fakeMuseRuntime) UserInputAnswer(_ context.Context, _, _ string, answer
 func (f *fakeMuseRuntime) Respond(museapp.Notification, any) error { return nil }
 func (f *fakeMuseRuntime) Events() <-chan museapp.Notification     { return f.events }
 func (f *fakeMuseRuntime) RecentStderr() string                    { return "" }
-func (f *fakeMuseRuntime) Close() error                            { return nil }
+func (f *fakeMuseRuntime) Close() error                            { f.closed.Store(true); return nil }
 
 func TestMuseMSPStartsSessionAndTurn(t *testing.T) {
 	store, err := db.OpenMemory()
@@ -582,5 +583,134 @@ func TestNewMuseHostKeySeparatesAllMightyFromProjects(t *testing.T) {
 	}
 	if key := newMuseHostKey(db.Task{}, project); key != (museHostKey{projectPath: "/repo/one"}) {
 		t.Fatalf("sandboxed key = %#v", key)
+	}
+}
+
+// startIdleTestHost registers a fake Muse host for key whose last use was idleFor ago.
+func startIdleTestHost(t *testing.T, service *Service, key museHostKey, idleFor time.Duration) *fakeMuseRuntime {
+	t.Helper()
+	fake := newFakeMuseRuntime()
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) { return fake, nil }
+	if _, err := service.agents.ensureMuse(context.Background(), key); err != nil {
+		t.Fatal(err)
+	}
+	service.agents.mu.Lock()
+	service.agents.museTaskHosts["task-"+key.projectPath] = fake
+	service.agents.museHostUsed[fake] = time.Now().Add(-idleFor)
+	service.agents.mu.Unlock()
+	return fake
+}
+
+func TestIdleMuseHostIsRetiredAndReplaced(t *testing.T) {
+	service := NewService("test")
+	t.Cleanup(func() { _ = service.agents.Close() })
+	key := museHostKey{projectPath: "/repo/one"}
+	old := startIdleTestHost(t, service, key, museHostIdleTTL+time.Minute)
+
+	service.agents.mu.Lock()
+	retired := service.agents.retireIdleMuseHostsLocked(time.Now())
+	_, stillBound := service.agents.museTaskHosts["task-/repo/one"]
+	_, stillHosted := service.agents.museHosts[key]
+	_, stillTracked := service.agents.museHostUsed[old]
+	service.agents.mu.Unlock()
+	closeRetiredMuseHosts(retired)
+
+	if len(retired) != 1 || !old.closed.Load() {
+		t.Fatalf("retired=%d closed=%v, want the idle host stopped", len(retired), old.closed.Load())
+	}
+	if stillBound || stillHosted || stillTracked {
+		t.Fatalf("retired host left state behind: bound=%v hosted=%v tracked=%v", stillBound, stillHosted, stillTracked)
+	}
+
+	fresh := newFakeMuseRuntime()
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) { return fresh, nil }
+	got, err := service.agents.ensureMuse(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != fresh {
+		t.Fatal("ensureMuse did not start a fresh host after the idle one was retired")
+	}
+}
+
+func TestEnsureMuseReplacesIdleHost(t *testing.T) {
+	service := NewService("test")
+	t.Cleanup(func() { _ = service.agents.Close() })
+	key := museHostKey{projectPath: "/repo/one"}
+	old := startIdleTestHost(t, service, key, museHostIdleTTL+time.Minute)
+	fresh := newFakeMuseRuntime()
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) { return fresh, nil }
+
+	got, err := service.agents.ensureMuse(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != fresh || !old.closed.Load() {
+		t.Fatalf("got fresh=%v old closed=%v, want idle host replaced", got == fresh, old.closed.Load())
+	}
+}
+
+func TestMuseHostIsKeptWhileRecentOrBusy(t *testing.T) {
+	cases := []struct {
+		name    string
+		idleFor time.Duration
+		busy    func(s *agentEventService, taskID string)
+	}{
+		{name: "recently used", idleFor: time.Minute},
+		{name: "active turn", idleFor: museHostIdleTTL + time.Minute, busy: func(s *agentEventService, taskID string) {
+			s.activeTurns[taskID] = "turn"
+		}},
+		{name: "queued turn", idleFor: museHostIdleTTL + time.Minute, busy: func(s *agentEventService, taskID string) {
+			s.museQueuedTurns[taskID] = 1
+		}},
+		{name: "pending approval", idleFor: museHostIdleTTL + time.Minute, busy: func(s *agentEventService, taskID string) {
+			s.musePrompts[taskID] = []musePendingPrompt{{}}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			service := NewService("test")
+			t.Cleanup(func() { _ = service.agents.Close() })
+			key := museHostKey{projectPath: "/repo/one"}
+			host := startIdleTestHost(t, service, key, tc.idleFor)
+			service.agents.mu.Lock()
+			if tc.busy != nil {
+				tc.busy(service.agents, "task-/repo/one")
+			}
+			retired := service.agents.retireIdleMuseHostsLocked(time.Now())
+			kept := service.agents.museHosts[key] == host
+			service.agents.mu.Unlock()
+			if len(retired) != 0 || !kept || host.closed.Load() {
+				t.Fatalf("retired=%d kept=%v closed=%v, want host kept", len(retired), kept, host.closed.Load())
+			}
+		})
+	}
+}
+
+func TestMuseEventsKeepHostAlive(t *testing.T) {
+	service := NewService("test")
+	t.Cleanup(func() { _ = service.agents.Close() })
+	key := museHostKey{projectPath: "/repo/one"}
+	host := startIdleTestHost(t, service, key, museHostIdleTTL+time.Minute)
+
+	host.events <- museapp.Notification{Method: "item/delta"}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		service.agents.mu.Lock()
+		used := service.agents.museHostUsed[host]
+		service.agents.mu.Unlock()
+		if time.Since(used) < time.Minute {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a Muse event did not refresh the host's last-used time")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	service.agents.mu.Lock()
+	retired := service.agents.retireIdleMuseHostsLocked(time.Now())
+	service.agents.mu.Unlock()
+	if len(retired) != 0 {
+		t.Fatal("host with fresh event traffic was retired")
 	}
 }
