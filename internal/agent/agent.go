@@ -72,6 +72,7 @@ func (a Agent) BuildRunCommandMode(prompt string, allMighty bool) []string {
 		args = []string{a.Command}
 		if allMighty {
 			args = append(args, SandboxDisableArgs()...)
+			args = append(args, LauncherUnsandboxArgs()...)
 			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		}
 		if prompt != "" {
@@ -124,6 +125,7 @@ func (a Agent) BuildResumeCommandMode(allMighty bool) []string {
 		args := []string{a.Command}
 		if allMighty {
 			args = append(args, SandboxDisableArgs()...)
+			args = append(args, LauncherUnsandboxArgs()...)
 			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 		}
 		return append(args, "resume", "--last")
@@ -145,12 +147,10 @@ func (a Agent) BuildResumeCommandMode(allMighty bool) []string {
 }
 
 func (a Agent) claudeAllMightyArgs() []string {
-	// Claude sandboxes its Bash tool on every OS now, so all-mighty always
-	// disables the OS sandbox (where one exists) in addition to skipping
-	// permission prompts. The flag is a no-op/valid where the sandbox is not
-	// applied. Wrapped vs plain Claude only affects prompt injection, not flags.
+	// All-mighty disables both the launcher and Claude permission layers.
+	// Wrapped vs plain Claude only affects prompt injection, not flags.
 	args := append([]string{}, SandboxDisableArgs()...)
-	args = append(args, ClaudeInternetArgs()...)
+	args = append(args, LauncherUnsandboxArgs()...)
 	return append(args, "--dangerously-skip-permissions")
 }
 
@@ -199,6 +199,7 @@ func (a Agent) BuildPrintCommand(prompt string) []string {
 	case "codex":
 		args := []string{a.Command}
 		args = append(args, SandboxDisableArgs()...)
+		args = append(args, LauncherUnsandboxArgs()...)
 		return append(args, "exec", "--dangerously-bypass-approvals-and-sandbox", prompt)
 	case "gemini":
 		return []string{a.Command, "-p", prompt}
@@ -221,12 +222,9 @@ func museAllMightyArgs() []string {
 }
 
 func museLauncherAllMightyArgs() []string {
-	args := []string{}
-	if runtime.GOOS == "darwin" {
-		args = append(args, "--dangerously-disable-osx-sandbox")
-	}
+	args := append([]string{}, SandboxDisableArgs()...)
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		args = append(args, "--dangerously-enable-internet-mode")
+		args = append(args, LauncherUnsandboxArgs()...)
 	}
 	return args
 }

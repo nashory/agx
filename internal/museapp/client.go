@@ -125,14 +125,11 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 
 func serveArgs(opts Options) []string {
 	args := make([]string, 0, 8+len(opts.WritableDirs)*2)
-	if opts.DisableSandbox && runtime.GOOS == "darwin" {
-		// Muse at Meta is wrapped by the Meta launcher, which applies its own
-		// macOS sandbox before Muse starts. --disable-sandbox only disables
-		// Muse's inner tool sandbox, so all-mighty sessions need both flags.
-		args = append(args, "--dangerously-disable-osx-sandbox")
-	}
 	if opts.EnableInternet && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
-		args = append(args, "--dangerously-enable-internet-mode")
+		args = append(args,
+			"--dangerously-enable-internet-mode",
+			"--meta-add-writable-dir", "/",
+		)
 	}
 	seen := make(map[string]struct{}, len(opts.WritableDirs))
 	for _, dir := range opts.WritableDirs {

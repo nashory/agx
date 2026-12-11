@@ -177,14 +177,18 @@ func TestClientDoesNotBlockResponsesWhenNotificationBufferIsFull(t *testing.T) {
 func TestAppServerArgsDisableSandboxPerOS(t *testing.T) {
 	args := appServerArgs([]string{"/repo/one", "", "/repo/two", "/repo/one"})
 	sandboxFlag := map[string]string{
-		"darwin":  "--dangerously-disable-osx-sandbox",
 		"windows": "--dangerously-disable-win-sandbox",
-		"linux":   "--dangerously-disable-linux-sandbox",
 	}[runtime.GOOS]
 
 	var want []string
 	if sandboxFlag != "" {
 		want = append(want, sandboxFlag)
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		want = append(want,
+			"--dangerously-enable-internet-mode",
+			"--meta-add-writable-dir", "/",
+		)
 	}
 	want = append(want,
 		"--meta-add-writable-dir", "/repo/one",

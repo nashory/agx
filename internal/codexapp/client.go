@@ -194,17 +194,18 @@ func (c *Client) RecentStderr() string {
 
 func appServerArgs(writableDirs []string) []string {
 	args := make([]string, 0, 4+len(writableDirs)*2)
-	// Disable the Meta launcher's OS sandbox. Without this the sandboxed
-	// app-server subprocess is silently killed shortly after startup on Windows
-	// (and macOS), so codex dies mid-turn with a "pipe closed" write error. The
-	// flag name is OS-specific and matches agent.SandboxDisableArgs.
+	// Windows still supports its legacy sandbox-disable flag. The current
+	// macOS/Linux launcher ignores the old flags and uses its unrestricted
+	// internet mode plus an explicit filesystem root instead.
 	switch runtime.GOOS {
-	case "darwin":
-		args = append(args, "--dangerously-disable-osx-sandbox")
 	case "windows":
 		args = append(args, "--dangerously-disable-win-sandbox")
-	case "linux":
-		args = append(args, "--dangerously-disable-linux-sandbox")
+	}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		args = append(args,
+			"--dangerously-enable-internet-mode",
+			"--meta-add-writable-dir", "/",
+		)
 	}
 	seen := make(map[string]struct{}, len(writableDirs))
 	for _, dir := range writableDirs {

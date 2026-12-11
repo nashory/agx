@@ -697,9 +697,9 @@ func TestClaudeStreamArgsCreatesSessionBeforeCursor(t *testing.T) {
 	if !strings.Contains(args, "--permission-mode bypassPermissions") || !strings.Contains(args, "--dangerously-skip-permissions") {
 		t.Fatalf("args = %q, want all-mighty flags", args)
 	}
-	for _, flag := range agent.ClaudeInternetArgs() {
+	for _, flag := range agent.LauncherUnsandboxArgs() {
 		if !strings.Contains(args, flag) {
-			t.Fatalf("args = %q, want Claude internet flag %q", args, flag)
+			t.Fatalf("args = %q, want launcher unsandbox flag %q", args, flag)
 		}
 	}
 	if !strings.Contains(args, "--disallowedTools AskUserQuestion") {

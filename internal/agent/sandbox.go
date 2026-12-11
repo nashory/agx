@@ -2,36 +2,28 @@ package agent
 
 import "runtime"
 
-// SandboxDisableArgs returns the flag that disables the OS-level sandbox codex
-// and Claude apply in all-mighty mode. The flag name is OS-specific and the
-// agent binaries only accept the flag matching the host OS, so passing the wrong
-// one is an "unknown option" error. Verified against codex/claude --help:
-//
-//	macOS   --dangerously-disable-osx-sandbox
-//	Windows --dangerously-disable-win-sandbox
-//	Linux   --dangerously-disable-linux-sandbox
-//
-// Platforms without such a sandbox get no flag.
+// SandboxDisableArgs returns legacy OS-specific flags that remain supported.
+// The current Meta launcher ignores the old macOS/Linux disable flags, so those
+// platforms use LauncherUnsandboxArgs instead.
 func SandboxDisableArgs() []string {
 	switch runtime.GOOS {
-	case "darwin":
-		return []string{"--dangerously-disable-osx-sandbox"}
 	case "windows":
 		return []string{"--dangerously-disable-win-sandbox"}
-	case "linux":
-		return []string{"--dangerously-disable-linux-sandbox"}
 	default:
 		return nil
 	}
 }
 
-// ClaudeInternetArgs enables Claude's launcher-managed internet access in
-// all-mighty mode. Claude requires this separately from disabling its OS
-// sandbox. The launcher currently exposes the option on macOS and Linux.
-func ClaudeInternetArgs() []string {
+// LauncherUnsandboxArgs disables the Meta launcher's sandbox while enabling
+// unrestricted internet access. The launcher documents this as its supported
+// no-sandbox mode on macOS and Linux.
+func LauncherUnsandboxArgs() []string {
 	switch runtime.GOOS {
 	case "darwin", "linux":
-		return []string{"--dangerously-enable-internet-mode"}
+		return []string{
+			"--dangerously-enable-internet-mode",
+			"--meta-add-writable-dir", "/",
+		}
 	default:
 		return nil
 	}

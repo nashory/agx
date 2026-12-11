@@ -117,11 +117,8 @@ func TestBuildTmuxCommandOmitsPromptForMuse(t *testing.T) {
 		}
 	}
 	museCommand := "script -q /dev/null 'muse'"
-	if flag := posixMuseSandboxDisableFlag(); flag != "" {
-		museCommand += " '" + flag + "'"
-	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		museCommand += " '--dangerously-enable-internet-mode'"
+		museCommand += " '--dangerously-enable-internet-mode' '--meta-add-writable-dir' '/'"
 	}
 	museCommand += " '--yolo'"
 	if !strings.Contains(content, museCommand) {
@@ -138,13 +135,6 @@ func posixSandboxDisableFlag() string {
 	default:
 		return ""
 	}
-}
-
-func posixMuseSandboxDisableFlag() string {
-	if runtime.GOOS == "darwin" {
-		return "--dangerously-disable-osx-sandbox"
-	}
-	return ""
 }
 
 func TestBuildTmuxCommandRecordsExitStatus(t *testing.T) {

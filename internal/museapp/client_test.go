@@ -19,10 +19,7 @@ func TestServeArgsDisableBothSandboxLayers(t *testing.T) {
 	got := serveArgs(Options{Provider: "echo", DisableSandbox: true, EnableInternet: true, TrustWorkspace: true, Ephemeral: true, WritableDirs: []string{"/repo", "/repo"}})
 	want := []string{"--meta-add-writable-dir", "/repo", "serve", "--provider", "echo", "--no-session-log", "--disable-sandbox", "--trust-workspace"}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		want = append([]string{"--dangerously-enable-internet-mode"}, want...)
-	}
-	if runtime.GOOS == "darwin" {
-		want = append([]string{"--dangerously-disable-osx-sandbox"}, want...)
+		want = append([]string{"--dangerously-enable-internet-mode", "--meta-add-writable-dir", "/"}, want...)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("serveArgs() = %#v, want %#v", got, want)
