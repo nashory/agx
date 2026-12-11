@@ -22,7 +22,7 @@ func TestEnsureMuseSharesConcurrentColdStart(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var calls atomic.Int32
-	service.agents.startMuse = func(context.Context, bool) (museRuntime, error) {
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 		}
@@ -33,13 +33,13 @@ func TestEnsureMuseSharesConcurrentColdStart(t *testing.T) {
 	results := make(chan museRuntime, 2)
 	errs := make(chan error, 2)
 	go func() {
-		client, err := service.agents.ensureMuse(context.Background(), false)
+		client, err := service.agents.ensureMuse(context.Background(), museHostKey{projectPath: "/repo"})
 		results <- client
 		errs <- err
 	}()
 	<-started
 	go func() {
-		client, err := service.agents.ensureMuse(context.Background(), false)
+		client, err := service.agents.ensureMuse(context.Background(), museHostKey{projectPath: "/repo"})
 		results <- client
 		errs <- err
 	}()
@@ -232,7 +232,7 @@ func TestMuseMSPQueuesFollowUpInsteadOfSteeringFinishingTurn(t *testing.T) {
 	service := NewService("test")
 	service.store = store
 	fake := newFakeMuseRuntime()
-	service.agents.startMuse = func(context.Context, bool) (museRuntime, error) { return fake, nil }
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) { return fake, nil }
 	service.agents.mu.Lock()
 	service.agents.activeTurns[task.ID] = "finishing-turn"
 	service.agents.mu.Unlock()
@@ -279,7 +279,7 @@ func TestMuseOversizedContextStartsFreshSessionWithTranscriptHandoff(t *testing.
 	service.store = store
 	fake := newFakeMuseRuntime()
 	fake.turnStartErr = errors.New("prompt is too long")
-	service.agents.startMuse = func(context.Context, bool) (museRuntime, error) { return fake, nil }
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) { return fake, nil }
 	t.Cleanup(func() { _ = service.agents.Close() })
 
 	if err := service.agents.startMuseMSPTurn(context.Background(), task, project, "continue"); err != nil {
@@ -311,7 +311,7 @@ func TestMuseMSPInterruptsTurnBlockingQueuedFollowUp(t *testing.T) {
 	service := NewService("test")
 	service.store = store
 	fake := newFakeMuseRuntime()
-	service.agents.startMuse = func(context.Context, bool) (museRuntime, error) { return fake, nil }
+	service.agents.startMuse = func(context.Context, museHostKey) (museRuntime, error) { return fake, nil }
 	service.agents.mu.Lock()
 	service.agents.activeTurns[task.ID] = "blocked-turn"
 	service.agents.mu.Unlock()
@@ -372,8 +372,8 @@ func TestMuseMSPStartsSessionAndTurn(t *testing.T) {
 	service.store = store
 	fake := newFakeMuseRuntime()
 	startedAllMighty := false
-	service.agents.startMuse = func(_ context.Context, allMighty bool) (museRuntime, error) {
-		startedAllMighty = allMighty
+	service.agents.startMuse = func(_ context.Context, key museHostKey) (museRuntime, error) {
+		startedAllMighty = key.allMighty
 		return fake, nil
 	}
 	t.Cleanup(func() { _ = service.agents.Close() })
@@ -529,5 +529,58 @@ func TestMuseMSPIgnoresStaleTurnCompletionForTaskStatus(t *testing.T) {
 	}
 	if updated.Status != db.StatusActive {
 		t.Fatalf("status = %q, want active", updated.Status)
+	}
+}
+
+func TestSandboxedMuseUsesOneHostPerProject(t *testing.T) {
+	service := NewService("test")
+	t.Cleanup(func() { _ = service.agents.Close() })
+	var started []museHostKey
+	service.agents.startMuse = func(_ context.Context, key museHostKey) (museRuntime, error) {
+		started = append(started, key)
+		return newFakeMuseRuntime(), nil
+	}
+	one := museHostKey{projectPath: "/repo/one"}
+	two := museHostKey{projectPath: "/repo/two"}
+	hostOne, err := service.agents.ensureMuse(context.Background(), one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostTwo, err := service.agents.ensureMuse(context.Background(), two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := service.agents.ensureMuse(context.Background(), one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hostOne == hostTwo {
+		t.Fatal("sandboxed tasks in different projects shared one Muse host")
+	}
+	if again != hostOne {
+		t.Fatal("sandboxed tasks in the same project did not share a Muse host")
+	}
+	if len(started) != 2 {
+		t.Fatalf("started %d Muse hosts, want 2: %#v", len(started), started)
+	}
+}
+
+func TestMuseWritableDirsStayUnderLauncherLimit(t *testing.T) {
+	if got := museWritableDirs(museHostKey{allMighty: true}); len(got) != 0 {
+		t.Fatalf("all-mighty writable dirs = %#v, want none (museapp grants /)", got)
+	}
+	got := museWritableDirs(museHostKey{projectPath: "/repo/one"})
+	if len(got) != 2 || got[0] != "/repo/one" || !strings.HasSuffix(got[1], "worktrees") {
+		t.Fatalf("sandboxed writable dirs = %#v, want project and worktrees dir only", got)
+	}
+}
+
+func TestNewMuseHostKeySeparatesAllMightyFromProjects(t *testing.T) {
+	project := db.Project{Path: "/repo/one"}
+	if key := newMuseHostKey(db.Task{AllMighty: true}, project); key != (museHostKey{allMighty: true}) {
+		t.Fatalf("all-mighty key = %#v", key)
+	}
+	if key := newMuseHostKey(db.Task{}, project); key != (museHostKey{projectPath: "/repo/one"}) {
+		t.Fatalf("sandboxed key = %#v", key)
 	}
 }

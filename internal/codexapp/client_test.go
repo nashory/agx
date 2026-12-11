@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -185,16 +187,19 @@ func TestAppServerArgsDisableSandboxPerOS(t *testing.T) {
 		want = append(want, sandboxFlag)
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		// "/" covers every project, so per-project dirs are omitted; the
+		// launcher rejects more than 10 extra writable roots.
 		want = append(want,
 			"--dangerously-enable-internet-mode",
 			"--meta-add-writable-dir", "/",
 		)
+	} else {
+		want = append(want,
+			"--meta-add-writable-dir", "/repo/one",
+			"--meta-add-writable-dir", "/repo/two",
+		)
 	}
-	want = append(want,
-		"--meta-add-writable-dir", "/repo/one",
-		"--meta-add-writable-dir", "/repo/two",
-		"app-server", "--listen", "stdio://",
-	)
+	want = append(want, "app-server", "--listen", "stdio://")
 	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("appServerArgs() = %#v, want %#v", args, want)
 	}
@@ -639,4 +644,37 @@ type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) {
 	return 0, errFailingWriter
+}
+
+func TestAppServerArgsStayUnderLauncherWritableRootLimit(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("writable root limit applies to the macOS/Linux launcher")
+	}
+	dirs := make([]string, 30)
+	for i := range dirs {
+		dirs[i] = fmt.Sprintf("/repo/%d", i)
+	}
+	count := 0
+	for _, arg := range appServerArgs(dirs) {
+		if arg == "--meta-add-writable-dir" {
+			count++
+		}
+	}
+	if count > 10 {
+		t.Fatalf("appServerArgs() passed %d writable dirs; launcher allows at most 10", count)
+	}
+}
+
+func TestInitializeErrorIncludesStderr(t *testing.T) {
+	stderrReader, stderrWriter := io.Pipe()
+	client := NewClient(strings.NewReader(""), io.Discard, nil)
+	client.captureStderr(stderrReader)
+	go func() {
+		_, _ = stderrWriter.Write([]byte("Error: Too many writable sandbox directories requested\n"))
+		_ = stderrWriter.Close()
+	}()
+	err := client.InitializeError(io.EOF)
+	if !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "Too many writable sandbox directories") {
+		t.Fatalf("InitializeError() = %v, want EOF annotated with stderr", err)
+	}
 }

@@ -19,18 +19,14 @@ func taskWithThread(task db.Task, threadID string) db.Task {
 	return task
 }
 
-func (s *agentEventService) ensureMuse(ctx context.Context, allMighty bool) (museRuntime, error) {
+func (s *agentEventService) ensureMuse(ctx context.Context, key museHostKey) (museRuntime, error) {
 	s.mu.Lock()
-	current := s.muse
-	if allMighty {
-		current = s.museAllMighty
-	}
-	if current != nil {
+	if current := s.museHosts[key]; current != nil {
 		client := current
 		s.mu.Unlock()
 		return client, nil
 	}
-	if attempt := s.museStarts[allMighty]; attempt != nil {
+	if attempt := s.museStarts[key]; attempt != nil {
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -40,36 +36,27 @@ func (s *agentEventService) ensureMuse(ctx context.Context, allMighty bool) (mus
 		}
 	}
 	attempt := &museStartAttempt{done: make(chan struct{})}
-	s.museStarts[allMighty] = attempt
+	s.museStarts[key] = attempt
 	start := s.startMuse
 	s.mu.Unlock()
 
-	client, err := start(ctx, allMighty)
+	client, err := start(ctx, key)
 	s.mu.Lock()
-	delete(s.museStarts, allMighty)
+	delete(s.museStarts, key)
 	if err != nil {
 		attempt.err = err
 		close(attempt.done)
 		s.mu.Unlock()
 		return nil, err
 	}
-	current = s.muse
-	if allMighty {
-		current = s.museAllMighty
-	}
-	if current != nil {
-		existing := current
+	if existing := s.museHosts[key]; existing != nil {
 		attempt.client = existing
 		close(attempt.done)
 		s.mu.Unlock()
 		_ = client.Close()
 		return existing, nil
 	}
-	if allMighty {
-		s.museAllMighty = client
-	} else {
-		s.muse = client
-	}
+	s.museHosts[key] = client
 	attempt.client = client
 	close(attempt.done)
 	s.mu.Unlock()
@@ -188,7 +175,7 @@ func (s *agentEventService) forgetThreadMapping(taskID, threadID string) {
 }
 
 func (s *agentEventService) startMuseMSPTurn(ctx context.Context, task db.Task, project db.Project, message string, promptTokens ...string) error {
-	client, err := s.ensureMuse(ctx, task.AllMighty)
+	client, err := s.ensureMuse(ctx, newMuseHostKey(task, project))
 	if err != nil {
 		return err
 	}
@@ -620,13 +607,16 @@ func (s *agentEventService) forgetMuseRuntime(client museRuntime) {
 	activeTaskTurns := map[string]string{}
 	allMightyHost := false
 	s.mu.Lock()
-	if s.muse == client || s.museAllMighty == client {
-		if s.muse == client {
-			s.muse = nil
-		} else {
-			s.museAllMighty = nil
-			allMightyHost = true
+	hostKey, found := museHostKey{}, false
+	for key, host := range s.museHosts {
+		if host == client {
+			hostKey, found = key, true
+			break
 		}
+	}
+	if found {
+		delete(s.museHosts, hostKey)
+		allMightyHost = hostKey.allMighty
 		for taskID, turnID := range s.activeTurns {
 			if s.museTaskHosts[taskID] == client {
 				activeTaskTurns[taskID] = turnID

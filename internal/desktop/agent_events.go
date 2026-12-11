@@ -91,6 +91,7 @@ func newAgentEventService(app *App) *agentEventService {
 			return nil, err
 		}
 		if _, err := client.Initialize(ctx); err != nil {
+			err = client.InitializeError(err)
 			_ = client.Close()
 			return nil, err
 		}

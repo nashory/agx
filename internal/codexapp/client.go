@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nashory/agx/internal/processtree"
 )
@@ -46,10 +47,11 @@ type Client struct {
 	done    chan struct{}
 	err     error
 
-	stderrMu  sync.Mutex
-	stderrBuf []string
-	closeOnce sync.Once
-	closeErr  error
+	stderrMu   sync.Mutex
+	stderrBuf  []string
+	stderrDone chan struct{}
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // maxStderrLines bounds the retained app-server stderr so a chatty subprocess
@@ -147,7 +149,12 @@ func (c *Client) captureStderr(reader io.Reader) {
 	if c == nil || reader == nil {
 		return
 	}
+	done := make(chan struct{})
+	c.stderrMu.Lock()
+	c.stderrDone = done
+	c.stderrMu.Unlock()
 	go func() {
+		defer close(done)
 		buffered := bufio.NewReaderSize(reader, 64*1024)
 		for {
 			raw, ok, err := readLineLimited(buffered, maxStderrLineBytes, "codex app-server stderr line")
@@ -192,6 +199,38 @@ func (c *Client) RecentStderr() string {
 	return strings.Join(c.stderrBuf, "\n")
 }
 
+// InitializeError annotates a failed Initialize with the launcher's stderr, so
+// a startup crash reports its cause instead of a bare EOF.
+func (c *Client) InitializeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	stderr := strings.TrimSpace(c.StderrAfterExit(2 * time.Second))
+	if stderr == "" {
+		return fmt.Errorf("start codex app-server: %w", err)
+	}
+	return fmt.Errorf("start codex app-server: %w\n\nRecent codex output:\n%s", err, stderr)
+}
+
+// StderrAfterExit waits up to timeout for the app-server stderr stream to
+// close, then returns the captured lines. Use it after a startup failure so the
+// launcher's final error message is not lost to a read race.
+func (c *Client) StderrAfterExit(timeout time.Duration) string {
+	if c == nil {
+		return ""
+	}
+	c.stderrMu.Lock()
+	done := c.stderrDone
+	c.stderrMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(timeout):
+		}
+	}
+	return c.RecentStderr()
+}
+
 func appServerArgs(writableDirs []string) []string {
 	args := make([]string, 0, 4+len(writableDirs)*2)
 	// Windows still supports its legacy sandbox-disable flag. The current
@@ -202,10 +241,15 @@ func appServerArgs(writableDirs []string) []string {
 		args = append(args, "--dangerously-disable-win-sandbox")
 	}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		// "/" already covers every project root, so per-project dirs are
+		// redundant. Passing them anyway breaks startup: the launcher rejects
+		// more than 10 extra writable roots and exits before the app-server
+		// speaks, which surfaces to callers as a bare EOF.
 		args = append(args,
 			"--dangerously-enable-internet-mode",
 			"--meta-add-writable-dir", "/",
 		)
+		return append(args, "app-server", "--listen", "stdio://")
 	}
 	seen := make(map[string]struct{}, len(writableDirs))
 	for _, dir := range writableDirs {

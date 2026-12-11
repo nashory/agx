@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nashory/agx/internal/processtree"
 )
@@ -78,8 +79,9 @@ type Client struct {
 	done    chan struct{}
 	err     error
 
-	stderrMu  sync.Mutex
-	stderrBuf []string
+	stderrMu   sync.Mutex
+	stderrBuf  []string
+	stderrDone chan struct{}
 }
 
 const (
@@ -125,14 +127,18 @@ func Start(ctx context.Context, opts Options) (*Client, error) {
 
 func serveArgs(opts Options) []string {
 	args := make([]string, 0, 8+len(opts.WritableDirs)*2)
+	dirs := opts.WritableDirs
 	if opts.EnableInternet && (runtime.GOOS == "darwin" || runtime.GOOS == "linux") {
+		// "/" already covers every project root; adding them too exceeds the
+		// launcher's 10 extra writable roots limit and it exits at startup.
 		args = append(args,
 			"--dangerously-enable-internet-mode",
 			"--meta-add-writable-dir", "/",
 		)
+		dirs = nil
 	}
-	seen := make(map[string]struct{}, len(opts.WritableDirs))
-	for _, dir := range opts.WritableDirs {
+	seen := make(map[string]struct{}, len(dirs))
+	for _, dir := range dirs {
 		dir = strings.TrimSpace(dir)
 		if dir == "" {
 			continue
@@ -199,6 +205,38 @@ func (c *Client) RecentStderr() string {
 	c.stderrMu.Lock()
 	defer c.stderrMu.Unlock()
 	return strings.Join(c.stderrBuf, "\n")
+}
+
+// InitializeError annotates a failed Initialize with the launcher's stderr, so
+// a startup crash (for example a rejected sandbox config) reports its cause
+// instead of a bare EOF.
+func (c *Client) InitializeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	stderr := strings.TrimSpace(c.StderrAfterExit(2 * time.Second))
+	if stderr == "" {
+		return fmt.Errorf("start Muse MSP host: %w", err)
+	}
+	return fmt.Errorf("start Muse MSP host: %w\n\nRecent Muse output:\n%s", err, stderr)
+}
+
+// StderrAfterExit waits up to timeout for the host's stderr stream to close,
+// then returns the captured lines.
+func (c *Client) StderrAfterExit(timeout time.Duration) string {
+	if c == nil {
+		return ""
+	}
+	c.stderrMu.Lock()
+	done := c.stderrDone
+	c.stderrMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(timeout):
+		}
+	}
+	return c.RecentStderr()
 }
 
 func (c *Client) Call(ctx context.Context, method string, params, out any) error {
@@ -352,7 +390,12 @@ func (c *Client) fail(err error) {
 }
 
 func (c *Client) captureStderr(reader io.Reader) {
+	done := make(chan struct{})
+	c.stderrMu.Lock()
+	c.stderrDone = done
+	c.stderrMu.Unlock()
 	go func() {
+		defer close(done)
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {

@@ -82,10 +82,9 @@ type agentEventService struct {
 	mu                sync.Mutex
 	codex             codexRuntime
 	startCodex        func(context.Context) (codexRuntime, error)
-	muse              museRuntime
-	museAllMighty     museRuntime
-	startMuse         func(context.Context, bool) (museRuntime, error)
-	museStarts        map[bool]*museStartAttempt
+	museHosts         map[museHostKey]museRuntime
+	startMuse         func(context.Context, museHostKey) (museRuntime, error)
+	museStarts        map[museHostKey]*museStartAttempt
 	subscribers       map[string]map[*agentstream.EventQueue]struct{}
 	threadToTask      map[string]string
 	activeTurns       map[string]string
@@ -104,6 +103,43 @@ type agentEventService struct {
 	museGapActive     map[string]bool
 	museGapQueue      map[string][]museGapRange
 	museTaskHosts     map[string]museRuntime
+}
+
+// museHostKey identifies a Muse MSP host process. All-mighty tasks share one
+// unsandboxed host whose writable root is "/". Sandboxed tasks get one host per
+// project so each host only needs that project plus the worktrees dir as
+// writable roots: the Meta launcher rejects more than 10 extra writable roots,
+// so one shared sandboxed host covering every project cannot start.
+type museHostKey struct {
+	allMighty   bool
+	projectPath string
+}
+
+func newMuseHostKey(task db.Task, project db.Project) museHostKey {
+	if task.AllMighty {
+		return museHostKey{allMighty: true}
+	}
+	return museHostKey{projectPath: project.Path}
+}
+
+func (s *agentEventService) museHostKeyForTask(task db.Task) (museHostKey, error) {
+	if task.AllMighty {
+		return museHostKey{allMighty: true}, nil
+	}
+	project, err := s.runtime.store.GetProject(task.ProjectID)
+	if err != nil {
+		return museHostKey{}, fmt.Errorf("load Muse task project: %w", err)
+	}
+	return newMuseHostKey(task, project), nil
+}
+
+// museWritableDirs lists the extra writable roots for a Muse host. The
+// all-mighty host already gets "/" from museapp, so it needs none.
+func museWritableDirs(key museHostKey) []string {
+	if key.allMighty {
+		return nil
+	}
+	return []string{key.projectPath, filepath.Join(config.ConfigDir(), "worktrees")}
 }
 
 type museStartAttempt struct {
@@ -205,7 +241,8 @@ func newAgentEventService(runtime *Service) *agentEventService {
 		museGapActive:     map[string]bool{},
 		museGapQueue:      map[string][]museGapRange{},
 		museTaskHosts:     map[string]museRuntime{},
-		museStarts:        map[bool]*museStartAttempt{},
+		museHosts:         map[museHostKey]museRuntime{},
+		museStarts:        map[museHostKey]*museStartAttempt{},
 	}
 	service.startCodex = func(ctx context.Context) (codexRuntime, error) {
 		projects, err := service.runtime.store.ListProjects()
@@ -222,32 +259,25 @@ func newAgentEventService(runtime *Service) *agentEventService {
 			return nil, err
 		}
 		if _, err := client.Initialize(ctx); err != nil {
+			err = client.InitializeError(err)
 			_ = client.Close()
 			return nil, err
 		}
 		return client, nil
 	}
-	service.startMuse = func(ctx context.Context, allMighty bool) (museRuntime, error) {
-		projects, err := service.runtime.store.ListProjects()
-		if err != nil {
-			return nil, fmt.Errorf("list Muse writable projects: %w", err)
-		}
-		writableDirs := make([]string, 0, len(projects)+1)
-		for _, project := range projects {
-			writableDirs = append(writableDirs, project.Path)
-		}
-		writableDirs = append(writableDirs, filepath.Join(config.ConfigDir(), "worktrees"))
+	service.startMuse = func(ctx context.Context, key museHostKey) (museRuntime, error) {
 		client, err := museapp.Start(service.ctx, museapp.Options{
-			DisableSandbox: allMighty,
-			EnableInternet: allMighty,
-			TrustWorkspace: allMighty,
-			WritableDirs:   writableDirs,
+			DisableSandbox: key.allMighty,
+			EnableInternet: key.allMighty,
+			TrustWorkspace: key.allMighty,
+			WritableDirs:   museWritableDirs(key),
 		})
 		if err != nil {
 			return nil, err
 		}
 		initialized, err := client.Initialize(ctx)
 		if err != nil {
+			err = client.InitializeError(err)
 			_ = client.Close()
 			return nil, err
 		}
@@ -264,11 +294,9 @@ func (s *agentEventService) Close() error {
 	s.cancel()
 	s.mu.Lock()
 	codex := s.codex
-	muse := s.muse
-	museAllMighty := s.museAllMighty
+	museHosts := s.museHosts
 	s.codex = nil
-	s.muse = nil
-	s.museAllMighty = nil
+	s.museHosts = map[museHostKey]museRuntime{}
 	for taskID, subscribers := range s.subscribers {
 		for subscriber := range subscribers {
 			subscriber.Close()
@@ -305,13 +333,8 @@ func (s *agentEventService) Close() error {
 	if codex != nil {
 		closeErr = codex.Close()
 	}
-	if muse != nil {
-		if err := muse.Close(); closeErr == nil {
-			closeErr = err
-		}
-	}
-	if museAllMighty != nil {
-		if err := museAllMighty.Close(); closeErr == nil {
+	for _, host := range museHosts {
+		if err := host.Close(); closeErr == nil {
 			closeErr = err
 		}
 	}
@@ -334,7 +357,15 @@ func (s *agentEventService) SubscribeAgentEvents(ctx context.Context, task agxdi
 		}
 	}
 	if isMuseTask(task.Agent) {
-		if _, err := s.ensureMuse(ctx, task.AllMighty); err != nil {
+		stored, err := s.runtime.store.GetTask(task.ID)
+		if err != nil {
+			return nil, err
+		}
+		key, err := s.museHostKeyForTask(stored)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.ensureMuse(ctx, key); err != nil {
 			return nil, err
 		}
 	}
@@ -593,7 +624,7 @@ func (s *agentEventService) clearMuseTaskContext(ctx context.Context, task db.Ta
 	s.recordContextCleared(task)
 	s.runtime.emitMetadataEvent(task.ProjectID)
 	s.runtime.syncDiscordAsync()
-	client, err := s.ensureMuse(ctx, task.AllMighty)
+	client, err := s.ensureMuse(ctx, newMuseHostKey(task, project))
 	if err != nil {
 		return err
 	}
@@ -610,7 +641,7 @@ func (s *agentEventService) PrepareTask(ctx context.Context, task db.Task, proje
 		return s.ensureClaudeStreamTask(task)
 	}
 	if isMuseTask(task.Agent) {
-		client, err := s.ensureMuse(ctx, task.AllMighty)
+		client, err := s.ensureMuse(ctx, newMuseHostKey(task, project))
 		if err != nil {
 			return err
 		}
@@ -638,7 +669,11 @@ func (s *agentEventService) InterruptTask(ctx context.Context, task db.Task) err
 		if activeTurn == "" || task.AgentThreadID == nil {
 			return nil
 		}
-		client, err := s.ensureMuse(ctx, task.AllMighty)
+		key, err := s.museHostKeyForTask(task)
+		if err != nil {
+			return err
+		}
+		client, err := s.ensureMuse(ctx, key)
 		if err != nil {
 			return err
 		}

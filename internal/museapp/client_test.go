@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,9 +18,12 @@ import (
 
 func TestServeArgsDisableBothSandboxLayers(t *testing.T) {
 	got := serveArgs(Options{Provider: "echo", DisableSandbox: true, EnableInternet: true, TrustWorkspace: true, Ephemeral: true, WritableDirs: []string{"/repo", "/repo"}})
-	want := []string{"--meta-add-writable-dir", "/repo", "serve", "--provider", "echo", "--no-session-log", "--disable-sandbox", "--trust-workspace"}
+	want := []string{"serve", "--provider", "echo", "--no-session-log", "--disable-sandbox", "--trust-workspace"}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		// "/" covers every project, so per-project dirs are omitted.
 		want = append([]string{"--dangerously-enable-internet-mode", "--meta-add-writable-dir", "/"}, want...)
+	} else {
+		want = append([]string{"--meta-add-writable-dir", "/repo"}, want...)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("serveArgs() = %#v, want %#v", got, want)
@@ -135,4 +139,18 @@ func TestClientRespondsToServerRequest(t *testing.T) {
 func jsonNumber(value any) string {
 	raw, _ := json.Marshal(value)
 	return string(raw)
+}
+
+func TestInitializeErrorIncludesStderr(t *testing.T) {
+	stderrReader, stderrWriter := io.Pipe()
+	client := NewClient(strings.NewReader(""), io.Discard, nil)
+	client.captureStderr(stderrReader)
+	go func() {
+		_, _ = stderrWriter.Write([]byte("Error: Too many writable sandbox directories requested\n"))
+		_ = stderrWriter.Close()
+	}()
+	err := client.InitializeError(io.EOF)
+	if !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "Too many writable sandbox directories") {
+		t.Fatalf("InitializeError() = %v, want EOF annotated with stderr", err)
+	}
 }
